@@ -1,0 +1,104 @@
+# workflow.yaml — Engineering Harness workflow (single source of truth)
+# "LLM proposes, harness disposes": every stage output is a proposal until
+# its gate passes. Gates are machine-checkable where possible; fail-closed.
+
+workflow:
+  id: ENG-HARNESS-WF
+  version: "1.0"
+  journal: journal/workflow.jsonl     # append-only, SHA-256 hash-chained
+
+stages:
+  - id: S0-intake
+    name: Intake & leveling
+    agent: orchestrator
+    inputs: [user_request]
+    outputs:
+      - artifacts/intake/INT-{nnn}.md   # request, elicited forces, declared assumptions, level routing
+    gate:
+      checks:
+        - file_exists: artifacts/intake/INT-{nnn}.md
+        - frontmatter_has: [id, level_routing, forces, assumptions, status]
+        - field_not_empty: forces       # decisions start from forces, never names
+      verdicts: [PASS, REWORK]
+
+  - id: S1-process
+    name: Delivery model
+    agent: process-advisor
+    when: level_routing includes L1
+    inputs: [INT]
+    outputs:
+      - artifacts/proc/PROC-{nnn}.md
+    gate:
+      checks:
+        - frontmatter_has: [id, status, forces, model, cadence, gates, abort_policy, flip_conditions]
+        - field_not_empty: abort_policy   # Boehm's rule: cycle without kill criterion = hope
+        - field_not_empty: flip_conditions
+        - status_in: [PROPOSTO, APROVADO]
+      verdicts: [PASS, REWORK, ABORT]
+
+  - id: S2-architecture
+    name: Styles & architectural patterns
+    agent: architecture-advisor
+    when: level_routing includes L2
+    inputs: [INT, PROC]
+    outputs:
+      - artifacts/adr/ADR-{nnn}.md
+    gate:
+      checks:
+        - frontmatter_has: [id, status, context, options, decision, consequences, flip_conditions]
+        - field_not_empty: consequences   # sacrifice must be explicit
+        - options_count_min: 2            # a decision with one option is a foregone conclusion
+        - no_conflict_with: [PROC]        # lower level cannot contradict accepted upper artifact
+      verdicts: [PASS, REWORK, ESCALATE]
+
+  - id: S3-design
+    name: Component design (GoF/GRASP)
+    agent: pattern-advisor
+    when: level_routing includes L3
+    inputs: [INT, ADR]
+    outputs:
+      - artifacts/pat/PAT-{nnn}.md
+    gate:
+      checks:
+        - frontmatter_has: [id, status, forces, pattern, rejected_alternative, discriminator, when_not_to_use]
+        - field_not_empty: when_not_to_use   # always present, per pattern-advisor contract
+        - field_not_empty: rejected_alternative
+        - no_conflict_with: [ADR]
+        - vocabulary_lint: true              # strategy/template-method, proxy/mediator etc. used per canon
+      verdicts: [PASS, REWORK, NO_PATTERN]   # "no pattern yet" is a first-class outcome
+
+  - id: S4-representation
+    name: Views (C4 / UML)
+    agent: diagram-architect
+    when: any stage requests a view
+    inputs: [requesting_artifact, view_name]   # view must be named explicitly
+    outputs:
+      - artifacts/arc/gen_ARC-{nnn}.py
+      - artifacts/arc/ARC-{nnn}.svg
+      - artifacts/arc/ARC-{nnn}.png
+    gate:
+      checks:
+        - files_exist: ["gen_ARC-{nnn}.py", "ARC-{nnn}.svg", "ARC-{nnn}.png"]
+        - generator_reproduces_svg: true     # run gen, byte-compare output (determinism)
+        - svg_has_elements: [title_block, legend]
+        - qa_passes_logged_min: 2            # rendered-pixel inspections recorded in journal
+      verdicts: [PASS, REWORK]
+
+  - id: S5-handoff
+    name: Implementation handoff
+    agent: orchestrator
+    inputs: [all accepted artifacts]
+    outputs:
+      - artifacts/handoff/HND-{nnn}.md       # artifact index, open risks, first implementation gate
+    gate:
+      checks:
+        - all_referenced_artifacts_status: APROVADO
+        - journal_chain_valid: true          # full chain verification before closing
+      verdicts: [PASS, REWORK]
+
+rules:
+  fail_closed: true              # ambiguous check result == FAIL
+  escalation: upward             # cross-level conflict decided by the higher level
+  supersede_policy: append_only  # new artifact references old; history never edited
+  gate_health:                   # a gate that never fails is a ceremony
+    review_after_consecutive_passes: 10
